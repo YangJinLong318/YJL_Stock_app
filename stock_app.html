@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <link rel="manifest" href="manifest.json">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>股票查询小程序</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
+        body { background-color: #121212; color: #fff; padding: 20px; max-width: 700px; margin: 0 auto; }
+        h1 { text-align: center; margin-bottom: 30px; font-size: 22px; }
+        .search-box{ display:flex; gap:10px; margin-bottom:20px; }
+        input{ flex:1; padding:12px 14px; font-size:16px; border-radius: 8px; border:none; background:#222; color:white; }
+        button{ padding:12px 18px; background:#2563eb; border:none; color:white; border-radius: 8px; font-size:16px; cursor:pointer; }
+        button:disabled{ background:#555; cursor:not-allowed; }
+        .btn-kline{ background:#16a34a; margin-left:8px; }
+        .item{ background:#1e1e1e; padding:14px; border-radius:8px; margin:8px 0; cursor:pointer; }
+        .item:hover{ background:#2d2d2d; }
+        .item.active{ background:#2563eb; }
+        .result-card{ margin-top:25px; background:#1e1e1e; padding:16px; border-radius: 10px; }
+        .result-card p{ margin:8px 0; font-size:15px; }
+        .red{color:#ff4d4f;} .green{color:#52c41a;} .gray{color:#888;}
+        .price-big{ font-size:32px; font-weight:bold; margin:10px 0; }
+        .progress-wrap{ margin:15px 0; display:none; }
+        .progress-track{ width:100%; height:8px; background:#333; border-radius:4px; overflow:hidden; }
+        .progress-fill{ height:100%; width:0%; background:linear-gradient(90deg,#2563eb,#60a5fa); border-radius:4px; transition:width 0.3s ease; }
+        .progress-text{ color:#aaa; font-size:13px; text-align:center; margin-top:6px; }
+
+        /* K线图样式 */
+        .kline-container{ margin-top:20px; }
+        .kline-chart{ display:flex; align-items:flex-end; justify-content:space-around; height:200px; background:#1a1a1a; border-radius:8px; padding:10px; gap:4px; }
+        .kline-item{ flex:1; display:flex; flex-direction:column; align-items:center; justify-content:flex-end; height:100%; position:relative; }
+        .kline-wick{ width:2px; background:#888; }
+        .kline-body{ width:70%; max-width:30px; border-radius:2px; min-height:2px; }
+        .kline-date{ font-size:10px; color:#888; margin-top:4px; }
+        .kline-table{ width:100%; border-collapse:collapse; margin-top:15px; font-size:13px; }
+        .kline-table th, .kline-table td{ padding:8px 6px; text-align:center; border-bottom:1px solid #333; }
+        .kline-table th{ color:#aaa; background:#1a1a1a; }
+        .analysis-box{ margin-top:15px; padding:14px; background:#1a1a1a; border-radius:8px; line-height:1.8; font-size:14px; color:#ddd; }
+        .analysis-box h4{ color:#60a5fa; margin-bottom:8px; }
+    </style>
+</head>
+<body>
+    <h1>📈 小🐎股票信息查询</h1>
+    <div class="search-box">
+        <input id="keywordInput" placeholder="输入股票代码或名称，例如 000993" onkeydown="if(event.key==='Enter')searchStock()">
+        <button id="searchBtn" onclick="searchStock()">搜索</button>
+    </div>
+
+    <div class="progress-wrap" id="searchProgress">
+        <div class="progress-track"><div class="progress-fill" id="searchFill"></div></div>
+        <div class="progress-text" id="searchText">0%</div>
+    </div>
+
+    <div id="searchResult"></div>
+
+    <div class="progress-wrap" id="queryProgress">
+        <div class="progress-track"><div class="progress-fill" id="queryFill"></div></div>
+        <div class="progress-text" id="queryText">0%</div>
+    </div>
+
+    <div id="detailPanel" class="result-card" style="display:none;"></div>
+
+    <script>
+        const BASE_URL = "http://192.168.1.8:5000";
+        let currentCode = null;
+        let currentName = null;
+
+        function startProgress(fillId, textId){
+            document.getElementById(fillId).style.width = "0%";
+            document.getElementById(textId).innerText = "0%";
+            let pct = 0;
+            const timer = setInterval(()=>{
+                if(pct < 30) pct += 3;
+                else if(pct < 60) pct += 2;
+                else if(pct < 90) pct += 1;
+                document.getElementById(fillId).style.width = pct + "%";
+                document.getElementById(textId).innerText = pct + "%";
+                if(pct >= 90) clearInterval(timer);
+            }, 100);
+            return timer;
+        }
+        function finishProgress(timer, fillId, textId){
+            clearInterval(timer);
+            document.getElementById(fillId).style.width = "100%";
+            document.getElementById(textId).innerText = "100%";
+            setTimeout(()=>{ document.getElementById(fillId).parentElement.parentElement.style.display = "none"; }, 300);
+        }
+        function hideProgress(wrapId){ document.getElementById(wrapId).style.display = "none"; }
+
+        async function searchStock(){
+            const kw = document.getElementById("keywordInput").value.trim();
+            if(!kw){alert("请输入关键词");return;}
+            const btn = document.getElementById("searchBtn");
+            btn.disabled = true;
+            document.getElementById("searchProgress").style.display = "block";
+            const timer = startProgress("searchFill","searchText");
+            document.getElementById("searchResult").innerHTML = "";
+            document.getElementById("detailPanel").style.display = "none";
+            currentCode = null; currentName = null;
+
+            try{
+                const controller = new AbortController();
+const timeoutId = setTimeout(()=>controller.abort(), 30000); // 30秒超时
+const resp = await fetch(BASE_URL+"/api/search",{
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({keyword:kw}),
+    signal:controller.signal
+});
+clearTimeout(timeoutId);
+
+                const json = await resp.json();
+                finishProgress(timer,"searchFill","searchText");
+                let html = "";
+                if(json.list.length===0){ html = "<p style='color:#aaa'>未找到匹配股票</p>"; }
+                else{
+                    json.list.forEach(s=>{
+                        html += `<div class="item" data-code="${s.code}" data-name="${s.name}" onclick="selectStock(this,'${s.code}','${s.name}')">${s.code} &nbsp;&nbsp;${s.name}</div>`;
+                    });
+                }
+                document.getElementById("searchResult").innerHTML = html;
+                if(json.list.length === 1){
+                    const firstItem = document.querySelector(".item");
+                    selectStock(firstItem, json.list[0].code, json.list[0].name);
+                }
+            }catch(err){
+    finishProgress(timer,"searchFill","searchText");
+    if(err.name === 'AbortError'){
+        alert("请求超时，请检查后端是否正常运行");
+    }else{
+        alert("连接后端服务失败！"+err);
+    }
+}
+
+        }
+
+        function selectStock(el, code, name){
+            document.querySelectorAll(".item").forEach(i=>i.classList.remove("active"));
+            if(el) el.classList.add("active");
+            currentCode = code; currentName = name;
+            queryStock(code, name);
+        }
+
+        async function queryStock(code, name){
+            document.getElementById("queryProgress").style.display = "block";
+            const timer = startProgress("queryFill","queryText");
+            const panel = document.getElementById("detailPanel");
+            panel.style.display = "none"; panel.innerHTML = "";
+
+            try{
+                const resp = await fetch(BASE_URL+"/api/query",{
+                    method:"POST", headers:{"Content-Type":"application/json"},
+                    body:JSON.stringify({code:code})
+                });
+                const res = await resp.json();
+                finishProgress(timer,"queryFill","queryText");
+                panel.style.display = "block";
+                if(!res.success){ panel.innerHTML = `<p style="color:red">查询失败：${res.msg}</p>`; return; }
+
+                const d = res.daily;
+                const pct = d.change_pct;
+                let pctClass = "gray"; if(pct > 0) pctClass = "red"; else if(pct < 0) pctClass = "green";
+                const pctSign = pct > 0 ? "+" : "";
+
+               const timeTag = d.is_realtime 
+   		 ? `<span style="color:#52c41a;font-size:13px;">● 实时 ${d.trade_date || ""} ${d.trade_time || ""}</span>` 
+    		: `<span style="color:#888;font-size:13px;">● 收盘数据 ${d.trade_date || ""}</span>`;
+
+		panel.innerHTML = `
+		<h3>${code} ${name || ""} ${timeTag}</h3>
+		<div class="price-big ${pctClass}">${d.close.toFixed(2)}</div>
+		<p class="${pctClass}">涨跌幅：${pctSign}${pct.toFixed(2)}%</p>
+		<p>交易日期：${d.trade_date}</p>
+		<p>今开：${d.open}｜最高：${d.high}｜最低：${d.low}</p>
+		<p>昨收：${d.pre_close}</p>
+		<p>成交量：${d.vol}</p>
+
+                <div style="margin-top:15px;">
+                    <button class="btn-kline" onclick="getKline()">📊 近7天K线报告</button>
+                </div>
+                <div id="klineArea"></div>
+                `;
+            }catch(e){ hideProgress("queryProgress"); alert("请求异常:"+e); }
+        }
+
+        // ========== 近7天K线报告 ==========
+        async function getKline(){
+            if(!currentCode){ alert("请先选择股票"); return; }
+            const area = document.getElementById("klineArea");
+            area.innerHTML = "<p style='color:#aaa;margin-top:10px;'>正在生成K线报告...</p>";
+
+            try{
+                const resp = await fetch(BASE_URL+"/api/kline",{
+                    method:"POST", headers:{"Content-Type":"application/json"},
+                    body:JSON.stringify({code:currentCode, days:7})
+                });
+                const res = await resp.json();
+                if(!res.success){ area.innerHTML = `<p style="color:red">K线获取失败：${res.msg}</p>`; return; }
+
+                const data = res.data;
+                renderKline(data);
+            }catch(e){ alert("K线请求异常:"+e); }
+        }
+
+        function renderKline(data){
+            const area = document.getElementById("klineArea");
+            if(data.length < 2){ area.innerHTML = "<p style='color:#aaa'>数据不足</p>"; return; }
+
+            // 计算价格范围用于绘图
+            const highs = data.map(d=>d.high);
+            const lows = data.map(d=>d.low);
+            const maxP = Math.max(...highs);
+            const minP = Math.min(...lows);
+            const range = maxP - minP || 1;
+
+            // 绘制K线图
+            let chartHtml = '<div class="kline-chart">';
+            data.forEach(d=>{
+                const isUp = d.close >= d.open;
+                const color = isUp ? "#ff4d4f" : "#52c41a";
+                const bodyTop = (maxP - Math.max(d.open, d.close)) / range * 160;
+                const bodyH = Math.max(Math.abs(d.close - d.open) / range * 160, 2);
+                const wickTop = (maxP - d.high) / range * 160;
+                const wickH = (d.high - d.low) / range * 160;
+                const dateShort = d.date.slice(5);
+                chartHtml += `
+                <div class="kline-item">
+                    <div class="kline-wick" style="height:${wickH}px; margin-top:${wickTop}px; background:${color}; position:absolute; top:0;"></div>
+                    <div class="kline-body" style="height:${bodyH}px; margin-top:${bodyTop}px; background:${color};"></div>
+                    <div class="kline-date">${dateShort}</div>
+                </div>`;
+            });
+            chartHtml += '</div>';
+
+            // 数据表格
+            let tableHtml = `<table class="kline-table"><tr><th>日期</th><th>开盘</th><th>最高</th><th>最低</th><th>收盘</th><th>涨跌幅</th><th>成交量</th></tr>`;
+            data.forEach(d=>{
+                const cls = d.change_pct > 0 ? "red" : (d.change_pct < 0 ? "green" : "gray");
+                const sign = d.change_pct > 0 ? "+" : "";
+                tableHtml += `<tr><td>${d.date}</td><td>${d.open}</td><td>${d.high}</td><td>${d.low}</td><td>${d.close}</td><td class="${cls}">${sign}${d.change_pct.toFixed(2)}%</td><td>${d.volume}</td></tr>`;
+            });
+            tableHtml += `</table>`;
+
+            // 生成分析文字
+            const analysis = generateAnalysis(data);
+
+            area.innerHTML = `
+            <div class="kline-container">
+                <h4 style="margin:15px 0 10px; color:#60a5fa;">📈 近${data.length}个交易日K线图</h4>
+                ${chartHtml}
+                ${tableHtml}
+                <div class="analysis-box">
+                    <h4>📝 智能分析报告</h4>
+                    ${analysis}
+                </div>
+            </div>`;
+        }
+
+        function generateAnalysis(data){
+            const first = data[0];
+            const last = data[data.length - 1];
+            const periodPct = ((last.close - first.close) / first.close * 100);
+            const maxHigh = Math.max(...data.map(d=>d.high));
+            const minLow = Math.min(...data.map(d=>d.low));
+            const avgVol = data.reduce((s,d)=>s+d.volume,0) / data.length;
+            const lastVol = last.volume;
+            const volChange = ((lastVol - avgVol) / avgVol * 100);
+
+            // 连续涨跌判断
+            let upDays = 0, downDays = 0;
+            data.forEach(d=>{ if(d.change_pct > 0) upDays++; else if(d.change_pct < 0) downDays++; });
+
+            // 趋势判断
+            let trend = "";
+            if(periodPct > 5) trend = "近期呈现明显上涨趋势，多头力量较强";
+            else if(periodPct > 2) trend = "近期震荡上行，买方略占优势";
+            else if(periodPct > -2) trend = "近期横盘震荡，多空双方博弈激烈";
+            else if(periodPct > -5) trend = "近期震荡下行，卖方压力较大";
+            else trend = "近期明显下跌，空头力量占优";
+
+            // 量能判断
+            let volDesc = "";
+            if(volChange > 30) volDesc = "最近一日成交量较近期均值明显放大，资金关注度提升";
+            else if(volChange > 10) volDesc = "最近一日成交量较近期均值温和放大";
+            else if(volChange > -10) volDesc = "最近一日成交量与近期均值基本持平";
+            else if(volChange > -30) volDesc = "最近一日成交量较近期均值有所萎缩";
+            else volDesc = "最近一日成交量较近期均值明显萎缩，市场交投清淡";
+
+            // 支撑压力
+            const support = minLow;
+            const resistance = maxHigh;
+
+            const pctCls = periodPct >= 0 ? "red" : "green";
+            const pctSign = periodPct >= 0 ? "+" : "";
+
+            return `
+            <p>近${data.length}个交易日，${currentCode}（${currentName||""}）区间涨跌幅为 <span class="${pctCls}">${pctSign}${periodPct.toFixed(2)}%</span>，期间最高价 ${maxHigh}，最低价 ${minLow}。</p>
+            <p><b>趋势判断：</b>${trend}。${upDays}个交易日上涨，${downDays}个交易日下跌。</p>
+            <p><b>量能分析：</b>${volDesc}（近期日均成交量约 ${avgVol.toFixed(0)}）。</p>
+            <p><b>关键价位：</b>近期支撑位约 ${support}，压力位约 ${resistance}。</p>
+            <p style="color:#888;margin-top:10px;font-size:12px;">⚠️ 以上分析基于历史数据自动生成，仅供参考，不构成投资建议。</p>
+            `;
+        }
+    </script>
+</body>
+</html>

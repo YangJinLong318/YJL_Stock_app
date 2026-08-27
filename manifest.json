@@ -1,0 +1,8 @@
+{
+  "name": "股票查询",
+  "short_name": "股票查询",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#121212",
+  "theme_color": "#121212"
+}

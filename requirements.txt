@@ -1,0 +1,7 @@
+flask
+flask-cors
+baostock
+akshare
+pandas
+requests
+gunicorn
